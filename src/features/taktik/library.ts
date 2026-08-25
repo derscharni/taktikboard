@@ -40,7 +40,7 @@ export interface LibraryEntry {
 
 const LABEL_SWAP: Record<string, string> = { LA: 'RA', RA: 'LA', RL: 'RR', RR: 'RL' }
 
-function mirrored(
+export function mirrored(
   entry: LibraryEntry,
   id: string,
   title: string,

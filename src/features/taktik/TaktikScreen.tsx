@@ -26,7 +26,8 @@ import {
   oppDefenseTokens,
 } from './presets'
 import type { NewBoardKind } from './presets'
-import { LIBRARY, LIBRARY_CATEGORIES, buildLibraryBoard } from './library'
+import { LIBRARY, LIBRARY_CATEGORIES, buildLibraryBoard, mirrored } from './library'
+import { suggestNextStep } from './assistent'
 import {
   boardFromFile,
   boardFromLocationHash,
@@ -53,7 +54,7 @@ import { clampNorm, svgPointNorm, useBoardDrag } from './useBoardDrag'
  */
 
 const HINT_DEFAULT =
-  'Stell die Figuren für Schritt 1 auf. „+“ legt den nächsten Schritt an — verschieb dann die Figuren an ihre Ziele. Figuren, Material & mehr findest du unter „Werkzeuge“.'
+  'Stell die Figuren für Schritt 1 auf. „+“ legt den nächsten Schritt an, ✨ lässt den Assistenten einen vorschlagen. Alles speichert automatisch.'
 const HINT_3D =
   'Diorama: Ziehen dreht rundherum, Kneifen oder Scrollen zoomt. Abspielen unten — bearbeitet wird in der 2D-Ansicht.'
 
@@ -80,6 +81,8 @@ function Icon({ d, className = 'h-3.5 w-3.5' }: { d: string; className?: string 
 const IC_SHIELD = 'M12 3l7 2.5V11c0 4.5-3 7.6-7 9.5-4-1.9-7-5-7-9.5V5.5Z'
 const IC_TOOLS = 'M4 6.5h9M17 6.5h3M13 4v5M4 12h3M11 12h9M7 9.5v5M4 17.5h11M19 17.5h1M15 15v5'
 const IC_CHEV = 'M9.5 6l6 6-6 6'
+const IC_SPARK = 'M12 3.5l1.7 4.6 4.6 1.7-4.6 1.7L12 16.1l-1.7-4.6-4.6-1.7 4.6-1.7Z M18.6 15.2l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8Z'
+const IC_CHECK = 'M5 12.5l4.5 4.5L19 7'
 const IC_PLAY = 'M8 5.5v13l10-6.5Z'
 const IC_STOP = 'M7.5 7.5h9v9h-9Z'
 const IC_PLUS = 'M12 5v14M5 12h14'
@@ -650,7 +653,12 @@ export default function TaktikScreen() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [toolsOpen, setToolsOpen] = useState(false)
   const [ghost, setGhostState] = useState<{ kind: MaterialKind; x: number; y: number } | null>(null)
-  const [sheetView, setSheetView] = useState<'boards' | 'new' | 'farben' | 'bibliothek' | 'teilen' | null>(null)
+  const [sheetView, setSheetView] = useState<'boards' | 'new' | 'assistent' | 'farben' | 'bibliothek' | 'teilen' | null>(null)
+  const [asZiel, setAsZiel] = useState<LibraryCategory | null>(null)
+  const [asAbwehr, setAsAbwehr] = useState<string | null>(null)
+  const [suggest, setSuggest] = useState<{ text: string; stepIdx: number | null } | null>(null)
+  const suggestCountRef = useRef(0)
+  const [saveState, setSaveState] = useState<'saving' | 'saved'>('saved')
   const [libQuery, setLibQuery] = useState('')
   const [libCat, setLibCat] = useState<LibraryCategory | null>(null)
   const [shareMsg, setShareMsg] = useState<string | null>(null)
@@ -774,9 +782,12 @@ export default function TaktikScreen() {
       return
     }
     pendingPersistRef.current = true
+    setSaveState('saving')
     const timer = window.setTimeout(() => {
       pendingPersistRef.current = false
-      void db.boards.put({ ...board, updatedAt: new Date().toISOString() })
+      void db.boards
+        .put({ ...board, updatedAt: new Date().toISOString() })
+        .then(() => setSaveState('saved'))
     }, 400)
     return () => window.clearTimeout(timer)
   }, [board])
@@ -858,6 +869,7 @@ export default function TaktikScreen() {
       stopPlay()
       setStepMode(0)
       setPopover(null)
+      setSuggest(null)
       setCurStep(k)
       const commit = () =>
         setBoard((b) => {
@@ -904,6 +916,109 @@ export default function TaktikScreen() {
     [stopPlay, reducedMotion, setTokenTransform],
   )
 
+  /** Figuren animiert zu Zielpositionen gleiten lassen, dann in den State übernehmen. */
+  const glideTo = useCallback(
+    (targets: StepPositions) => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
+      const commit = () =>
+        setBoard((prev) =>
+          prev
+            ? {
+                ...prev,
+                tokens: prev.tokens.map((t) => {
+                  const p = targets[t.id]
+                  return p ? { ...t, x: p.x, y: p.y } : t
+                }),
+              }
+            : prev,
+        )
+      const b = boardRef.current
+      if (!b || reducedMotion) {
+        commit()
+        return
+      }
+      const moves = b.tokens
+        .map((t) => ({ id: t.id, from: { x: t.x, y: t.y }, to: targets[t.id] ?? { x: t.x, y: t.y } }))
+        .filter((m) => Math.hypot(m.to.x - m.from.x, m.to.y - m.from.y) > 0.001)
+      if (moves.length === 0) {
+        commit()
+        return
+      }
+      const t0 = performance.now()
+      const frame = (now: number) => {
+        const u = Math.min(1, (now - t0) / STEP_NAV_MS)
+        const e = easeInOut(u)
+        for (const m of moves) {
+          setTokenTransform(m.id, m.from.x + (m.to.x - m.from.x) * e, m.from.y + (m.to.y - m.from.y) * e)
+        }
+        if (u < 1) {
+          rafRef.current = requestAnimationFrame(frame)
+        } else {
+          rafRef.current = null
+          commit()
+        }
+      }
+      rafRef.current = requestAnimationFrame(frame)
+    },
+    [reducedMotion, setTokenTransform],
+  )
+
+  /* ---- Assistent: nächsten Schritt vorschlagen ---- */
+
+  /** Vorschlag ab Basis-Schrittfolge anhängen (base = steps ohne verworfenen Vorschlag). */
+  const proposeFrom = (baseSteps: StepPositions[]) => {
+    const b = boardRef.current
+    if (!b) return
+    const eff: StepPositions = {}
+    for (const t of b.tokens) {
+      eff[t.id] = positionInStep(baseSteps, baseSteps.length - 1, t.id, { x: t.x, y: t.y })
+    }
+    const s = suggestNextStep(b.tokens, eff, b.field, suggestCountRef.current++)
+    if (!s) {
+      setSuggest({
+        text: 'Für einen Vorschlag brauche ich mindestens zwei Feldspielerinnen auf dem Feld.',
+        stepIdx: null,
+      })
+      return
+    }
+    stopPlay()
+    setStepMode(0)
+    setDeleteArmed(false)
+    setPopover(null)
+    const idx = baseSteps.length
+    setBoard((prev) => (prev ? { ...prev, steps: [...baseSteps, s.positions] } : prev))
+    setCurStep(idx)
+    setSuggest({ text: s.text, stepIdx: idx })
+    glideTo(s.positions)
+  }
+
+  const onSuggestStep = () => {
+    const b = boardRef.current
+    if (b) proposeFrom(b.steps)
+  }
+
+  /** "Anders": Vorschlag verwerfen und direkt einen neuen anhängen. */
+  const onSuggestOther = () => {
+    const b = boardRef.current
+    const cur = suggest
+    if (!b || !cur) return
+    proposeFrom(cur.stepIdx !== null ? b.steps.slice(0, cur.stepIdx) : b.steps)
+  }
+
+  const onSuggestDiscard = () => {
+    const b = boardRef.current
+    const cur = suggest
+    setSuggest(null)
+    if (!b || !cur || cur.stepIdx === null) return
+    const baseSteps = b.steps.slice(0, cur.stepIdx)
+    const k = baseSteps.length - 1
+    const targets: StepPositions = {}
+    for (const t of b.tokens) targets[t.id] = positionInStep(baseSteps, k, t.id, { x: t.x, y: t.y })
+    setBoard((prev) => (prev ? { ...prev, steps: baseSteps } : prev))
+    setCurStep(k)
+    glideTo(targets)
+  }
+
   const addStep = () => {
     const b = boardRef.current
     if (!b) return
@@ -913,6 +1028,7 @@ export default function TaktikScreen() {
     stopPlay()
     setStepMode(0)
     setDeleteArmed(false)
+    setSuggest(null)
     setBoard((prev) => (prev ? { ...prev, steps: [...prev.steps, { ...eff }] } : prev))
     // In den neuen Schritt springen (Positionen = geklonter letzter Schritt)
     setCurStep(b.steps.length)
@@ -936,6 +1052,7 @@ export default function TaktikScreen() {
     const newCur = Math.min(k, newSteps.length - 1)
     stopPlay()
     setDeleteArmed(false)
+    setSuggest(null)
     setCurStep(newCur)
     setBoard((prev) => {
       if (!prev) return prev
@@ -1184,6 +1301,7 @@ export default function TaktikScreen() {
     setSelectedId(null)
     setPopover(null)
     setDeleteArmed(false)
+    setSuggest(null)
   }, [stopPlay])
 
   const loadBoard = (id: string) => {
@@ -1607,6 +1725,15 @@ export default function TaktikScreen() {
             <Icon d={IC_PLUS} className="h-4 w-4" />
           </button>
         )}
+        {!view3d && (
+          <button
+            aria-label="Nächsten Schritt vom Assistenten vorschlagen lassen"
+            onClick={onSuggestStep}
+            className="grid h-11 w-11 flex-none place-items-center rounded-full bg-accent-soft text-accent active:opacity-80"
+          >
+            <Icon d={IC_SPARK} className="h-5 w-5" />
+          </button>
+        )}
         {!view3d && steps.length > 1 && (
           <button
             aria-label={deleteArmed ? `Schritt ${curStep + 1} wirklich löschen` : `Schritt ${curStep + 1} löschen`}
@@ -1640,6 +1767,47 @@ export default function TaktikScreen() {
     </div>
   )
 
+  const suggestBanner = suggest && (
+    <div
+      role="status"
+      className="mt-2 flex flex-col gap-2 rounded-xl border border-accent/60 bg-accent-soft p-2.5"
+    >
+      <p className="flex items-start gap-2 text-[12.5px] font-semibold leading-snug text-accent">
+        <Icon d={IC_SPARK} className="mt-0.5 h-4 w-4 flex-none" />
+        <span>{suggest.text}</span>
+      </p>
+      {suggest.stepIdx !== null ? (
+        <div className="flex gap-2">
+          <button
+            onClick={() => setSuggest(null)}
+            className="min-h-11 flex-1 rounded-lg bg-accent px-2 text-[12px] font-bold uppercase tracking-wide text-btn-ink active:opacity-85"
+          >
+            Passt so
+          </button>
+          <button
+            onClick={onSuggestOther}
+            className="min-h-11 flex-1 rounded-lg border border-accent px-2 text-[12px] font-bold uppercase tracking-wide text-accent active:bg-card"
+          >
+            Anders
+          </button>
+          <button
+            onClick={onSuggestDiscard}
+            className="min-h-11 flex-1 rounded-lg border border-line bg-card px-2 text-[12px] font-semibold text-muted active:opacity-80"
+          >
+            Verwerfen
+          </button>
+        </div>
+      ) : (
+        <button
+          onClick={() => setSuggest(null)}
+          className="min-h-11 self-start rounded-lg border border-accent px-4 text-[12px] font-bold uppercase tracking-wide text-accent active:bg-card"
+        >
+          Alles klar
+        </button>
+      )}
+    </div>
+  )
+
   return (
     <div className={present ? undefined : 'flex flex-col'}>
       {/* Kopfzeile: Titel (inline editierbar) + Meine Züge */}
@@ -1652,6 +1820,17 @@ export default function TaktikScreen() {
             placeholder="Name des Spielzugs"
             className="min-h-11 min-w-0 flex-1 border-b border-dashed border-muted/60 bg-transparent font-display text-[18px] font-bold uppercase tracking-wide text-ink outline-none focus:border-accent"
           />
+          <span
+            aria-live="polite"
+            className="inline-flex flex-none items-center gap-1 text-[10.5px] font-semibold text-muted"
+          >
+            {saveState === 'saving' ? (
+              <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-accent" aria-hidden="true" />
+            ) : (
+              <Icon d={IC_CHECK} className="h-3.5 w-3.5 text-ok" />
+            )}
+            {saveState === 'saving' ? 'Speichert' : 'Gespeichert'}
+          </span>
           <button
             onClick={() => setSheetView('boards')}
             className="inline-flex min-h-11 flex-none items-center gap-1.5 rounded-xl bg-accent-soft px-3 font-display text-[12px] font-bold uppercase tracking-wide text-accent active:opacity-80"
@@ -1724,12 +1903,14 @@ export default function TaktikScreen() {
           </p>
           {boardArea}
           {stepBar}
+          {suggestBanner}
         </div>
       ) : (
         <>
           <div className="mt-2" />
           {boardArea}
           {stepBar}
+          {suggestBanner}
           <p className="mt-1.5 px-1 text-[11.5px] leading-snug text-muted">{hint}</p>
         </>
       )}
@@ -1868,6 +2049,19 @@ export default function TaktikScreen() {
         <div>
           <p className="mb-1.5 px-1 font-display text-[11px] font-bold uppercase tracking-wide text-muted">Mehr</p>
           <div className="flex flex-col gap-1.5">
+            <button
+              onClick={() => {
+                setToolsOpen(false)
+                setAsZiel(null)
+                setAsAbwehr(null)
+                setSheetView('assistent')
+              }}
+              className="flex min-h-12 w-full items-center gap-3 rounded-xl border border-accent/60 bg-accent-soft px-3 text-left text-[13px] font-bold text-accent active:opacity-85"
+            >
+              <Icon d={IC_SPARK} className="h-4.5 w-4.5" />
+              <span className="flex-1">Spielzug planen (Assistent)</span>
+              <Icon d={IC_CHEV} className="h-4 w-4" />
+            </button>
             {(
               [
                 [IC_BOOK, 'Bibliothek', () => setSheetView('bibliothek')],
@@ -2079,8 +2273,114 @@ export default function TaktikScreen() {
           </p>
         </div>
       </Sheet>
+      <Sheet open={sheetView === 'assistent'} onClose={() => setSheetView(null)} title="Spielzug planen">
+        {(() => {
+          const needsAbwehr = asZiel === 'Angriff' || asZiel === 'Auslösungen'
+          const wanted = asAbwehr && asAbwehr !== 'Egal' ? asAbwehr : null
+          let proposals = LIBRARY.filter((e) => e.kategorie === asZiel)
+          if (wanted) {
+            const hits = proposals.filter((e) => `${e.title} ${e.description}`.includes(wanted))
+            if (hits.length > 0) proposals = hits
+          }
+          proposals = proposals.slice(0, 5)
+          const showProposals = asZiel !== null && (!needsAbwehr || asAbwehr !== null)
+          const chip = (label: string, pressed: boolean, onClick: () => void) => (
+            <button
+              key={label}
+              aria-pressed={pressed}
+              onClick={onClick}
+              className={`min-h-11 rounded-full px-3 text-[12px] font-semibold ${
+                pressed ? 'bg-accent text-btn-ink' : 'border border-line text-ink'
+              }`}
+            >
+              {label}
+            </button>
+          )
+          return (
+            <div className="flex flex-col gap-3">
+              <p className="-mt-1 text-[12.5px] leading-snug text-muted">
+                Der Assistent stellt dir einen passenden Zug zusammen. Danach verfeinerst du ihn
+                Schritt für Schritt — ✨ in der Schritt-Leiste schlägt jeweils den nächsten Schritt vor.
+              </p>
+              <p className="px-1 font-display text-[11px] font-bold uppercase tracking-wide text-muted">
+                1 · Was willst du planen?
+              </p>
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Ziel wählen">
+                {LIBRARY_CATEGORIES.map((c) =>
+                  chip(c, asZiel === c, () => {
+                    setAsZiel(c)
+                    setAsAbwehr(null)
+                  }),
+                )}
+              </div>
+              {asZiel !== null && needsAbwehr && (
+                <>
+                  <p className="px-1 font-display text-[11px] font-bold uppercase tracking-wide text-muted">
+                    2 · Gegen welche Abwehr?
+                  </p>
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="Abwehr wählen">
+                    {['6:0', '5:1', '3:2:1', 'Egal'].map((a) => chip(a, asAbwehr === a, () => setAsAbwehr(a)))}
+                  </div>
+                </>
+              )}
+              {showProposals && (
+                <>
+                  <p className="px-1 font-display text-[11px] font-bold uppercase tracking-wide text-muted">
+                    {needsAbwehr ? '3' : '2'} · Mein Vorschlag — übernehmen und anpassen
+                  </p>
+                  {proposals.map((e) => (
+                    <div key={e.id} className="rounded-xl border border-line bg-card-2 px-3 py-3">
+                      <p className="flex items-center gap-2 font-display text-[14px] font-bold uppercase tracking-wide text-ink">
+                        {e.title}
+                        <Badge tone="accent">{e.kategorie}</Badge>
+                      </p>
+                      <p className="mt-0.5 text-[12px] leading-snug text-muted">{e.description}</p>
+                      <div className="mt-2 flex gap-2">
+                        <button
+                          onClick={() => loadLibraryEntry(e)}
+                          className="min-h-11 flex-1 rounded-lg bg-accent px-2 text-[12px] font-bold uppercase tracking-wide text-btn-ink active:opacity-85"
+                        >
+                          Übernehmen
+                        </button>
+                        <button
+                          onClick={() =>
+                            loadLibraryEntry(mirrored(e, `${e.id}-as-spiegel`, `${e.title} — Gegenseite`))
+                          }
+                          className="min-h-11 flex-1 rounded-lg border border-line bg-card px-2 text-[12px] font-semibold text-ink active:border-accent"
+                        >
+                          Gespiegelt
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  {proposals.length === 0 && (
+                    <p className="py-1 text-center text-[13px] text-muted">
+                      Dazu habe ich noch nichts Passendes — starte leer oder stöbere in der Bibliothek.
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          )
+        })()}
+      </Sheet>
       <Sheet open={sheetView === 'new'} onClose={() => setSheetView(null)} title="Neuer Zug">
         <div className="flex flex-col gap-2">
+          <button
+            onClick={() => {
+              setAsZiel(null)
+              setAsAbwehr(null)
+              setSheetView('assistent')
+            }}
+            className="rounded-xl border border-accent/60 bg-accent-soft px-3 py-3 text-left active:opacity-85"
+          >
+            <p className="flex items-center gap-2 font-display text-[14px] font-bold uppercase tracking-wide text-accent">
+              <Icon d={IC_SPARK} className="h-4.5 w-4.5" /> Mit Assistent planen
+            </p>
+            <p className="mt-0.5 text-[12px] text-muted">
+              Ziel und Abwehr wählen — der Assistent stellt dir einen passenden Zug zusammen.
+            </p>
+          </button>
           {NEW_BOARD_OPTIONS.map((o) => (
             <button
               key={o.kind}
