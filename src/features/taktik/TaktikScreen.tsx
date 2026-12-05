@@ -1,32 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, uid } from '../../lib/db'
 import type { FieldColors, MaterialKind, StepPositions, TacticsBoard } from '../../lib/types'
-import { DEFAULT_FIELD_COLORS, FIELD_COLOR_PRESETS } from '../../lib/types'
-import { Badge, Button, Card, Segmented, Sheet } from '../../components/ui'
+import { DEFAULT_FIELD_COLORS } from '../../lib/types'
+import { Button, Segmented, Sheet } from '../../components/ui'
 import Court, {
   MatGlyph,
   VIEW_H_FULL,
   VIEW_H_HALF,
-  VIEW_PAD_X,
-  VIEW_PAD_Y,
   VIEW_W,
 } from './Court'
 import type { CourtArrow } from './Court'
 import {
   FIELD_H,
-  FIELD_W,
   MATERIAL_KINDS,
   MATERIAL_LABEL,
-  NEW_BOARD_OPTIONS,
   PRESETS,
   buildPresetBoard,
   makeNewBoard,
   oppDefenseTokens,
 } from './presets'
 import type { NewBoardKind } from './presets'
-import { LIBRARY, LIBRARY_CATEGORIES, buildLibraryBoard, mirrored } from './library'
+import { buildLibraryBoard } from './library'
 import { suggestNextStep } from './assistent'
 import {
   boardFromFile,
@@ -36,15 +32,39 @@ import {
   clearShareHash,
   downloadBoardFile,
 } from '../../lib/share'
-import type { LibraryCategory, LibraryEntry } from './library'
+import type { LibraryEntry } from './library'
 import {
-  easeInOut,
   ensureSteps,
   positionInStep,
   positionsAtProgress,
   stepArrows,
 } from '../../lib/steps'
 import { clampNorm, svgPointNorm, useBoardDrag } from './useBoardDrag'
+import BoardsSheet from './BoardsSheet'
+import { Layer3D, Slab } from './Diorama3D'
+import { useOrbit } from './useOrbit'
+import { significantMoves, useTokenAnimation } from './useTokenAnimation'
+import { FieldColorsSheet, LibrarySheet, NewBoardSheet, PlannerSheet } from './sheets'
+import {
+  Chip,
+  IC_BOOK,
+  IC_BOOKMARK,
+  IC_CHECK,
+  IC_CHEV,
+  IC_CLOSE,
+  IC_CUBE,
+  IC_EXPAND,
+  IC_PALETTE,
+  IC_PLAY,
+  IC_PLUS,
+  IC_SHARE,
+  IC_SHIELD,
+  IC_SPARK,
+  IC_STOP,
+  IC_TOOLS,
+  IC_TRASH,
+  Icon,
+} from './icons'
 
 /**
  * Taktik-Board: Spielzüge als Schrittfolge aufbauen (Schritt 1, 2, 3 …),
@@ -60,579 +80,6 @@ const HINT_3D =
 
 /** Dauer eines Schritt-Übergangs beim Abspielen (ms). */
 const SEGMENT_MS = 1400
-
-function Icon({ d, className = 'h-3.5 w-3.5' }: { d: string; className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      className={className}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d={d} />
-    </svg>
-  )
-}
-
-const IC_SHIELD = 'M12 3l7 2.5V11c0 4.5-3 7.6-7 9.5-4-1.9-7-5-7-9.5V5.5Z'
-const IC_TOOLS = 'M4 6.5h9M17 6.5h3M13 4v5M4 12h3M11 12h9M7 9.5v5M4 17.5h11M19 17.5h1M15 15v5'
-const IC_CHEV = 'M9.5 6l6 6-6 6'
-const IC_SPARK = 'M12 3.5l1.7 4.6 4.6 1.7-4.6 1.7L12 16.1l-1.7-4.6-4.6-1.7 4.6-1.7Z M18.6 15.2l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8Z'
-const IC_CHECK = 'M5 12.5l4.5 4.5L19 7'
-const IC_PLAY = 'M8 5.5v13l10-6.5Z'
-const IC_STOP = 'M7.5 7.5h9v9h-9Z'
-const IC_PLUS = 'M12 5v14M5 12h14'
-const IC_TRASH = 'M5 7h14M9.5 7V4.5h5V7M7 7l1 13h8l1-13'
-const IC_BOOKMARK = 'M7 4h10v16l-5-3.5L7 20Z'
-const IC_PALETTE = 'M12 3a9 9 0 1 0 0 18h1.5a2 2 0 0 0 0-4H12a1.5 1.5 0 0 1 0-3h6.5A3.5 3.5 0 0 0 22 10.5 8.5 8.5 0 0 0 12 3ZM7.5 10.5h.01M11 7h.01M15.5 8.5h.01'
-const IC_CUBE = 'M12 3 20 7.5v9L12 21l-8-4.5v-9Z M12 12 20 7.5 M12 12v9 M12 12 4 7.5'
-const IC_EXPAND = 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5'
-const IC_CLOSE = 'M6 6l12 12M18 6 6 18'
-const IC_SHARE = 'M12 15V4M12 4 8.5 7.5M12 4l3.5 3.5M5 12v6.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V12'
-const IC_BOOK = 'M5 4.5h6a2.5 2.5 0 0 1 2.5 2.5v12.5a2 2 0 0 0-2-2H5Z M19 4.5h-5.5A2.5 2.5 0 0 0 11 7 M19 4.5v13h-6.5'
-
-function Chip({
-  pressed,
-  onClick,
-  children,
-  ariaLabel,
-}: {
-  pressed?: boolean
-  onClick: () => void
-  children: ReactNode
-  ariaLabel?: string
-}) {
-  return (
-    <button
-      onClick={onClick}
-      aria-pressed={pressed}
-      aria-label={ariaLabel}
-      className={`inline-flex min-h-11 flex-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[12px] font-semibold ${
-        pressed
-          ? 'border-accent bg-accent-soft text-accent'
-          : 'border-line bg-card text-ink'
-      }`}
-    >
-      {children}
-    </button>
-  )
-}
-
-/* ---------- 3D-Aufsteller: Figuren & Material stehen im Diorama aufrecht ---------- */
-
-/** Normierte Position → Prozent auf der Feld-Ebene (inkl. ViewBox-Rand). */
-function planePct(x: number, y: number, vbH: number): { left: string; top: string } {
-  return {
-    left: `${(((x * FIELD_W + VIEW_PAD_X) / VIEW_W) * 100).toFixed(3)}%`,
-    top: `${(((y * FIELD_H + VIEW_PAD_Y) / vbH) * 100).toFixed(3)}%`,
-  }
-}
-
-function Standee({
-  left,
-  top,
-  size,
-  rx,
-  rz,
-  animate,
-  chipRef,
-  shadowRef,
-  shadowScale = 0.92,
-  lift = 0,
-  tilt = 0,
-  height,
-  children,
-}: {
-  left: string
-  top: string
-  size: number
-  rx: number
-  rz: number
-  animate: boolean
-  chipRef?: (el: HTMLDivElement | null) => void
-  shadowRef?: (el: HTMLDivElement | null) => void
-  /** Schattenbreite relativ zur Figurbreite. */
-  shadowScale?: number
-  /** Schwebehöhe über dem Boden (px auf der Ebene). */
-  lift?: number
-  /** Rest-Neigung: 0 = exakt zur Kamera, >0 lässt etwas Draufsicht zu (wirkt plastischer). */
-  tilt?: number
-  /** Höhe des Aufstellers (Standard: quadratisch = size). */
-  height?: number
-  children: ReactNode
-}) {
-  const transition = animate ? 'transform 320ms ease, left 320ms ease, top 320ms ease' : undefined
-  return (
-    <>
-      {/* Bodenschatten bleibt flach auf der Ebene liegen */}
-      <div
-        ref={shadowRef}
-        aria-hidden="true"
-        style={{
-          position: 'absolute',
-          left,
-          top,
-          width: size * shadowScale,
-          height: size * 0.3,
-          transform: 'translate(-50%, -50%)',
-          borderRadius: '50%',
-          background: `radial-gradient(closest-side, rgba(6,9,14,${lift > 0 ? 0.34 : 0.42}), rgba(6,9,14,0) 78%)`,
-          transition,
-        }}
-      />
-      {/* Figur: Gegenrotation zur Feldneigung, schwebt leicht über der Ebene */}
-      <div
-        ref={chipRef}
-        style={{
-          position: 'absolute',
-          left,
-          top,
-          width: size,
-          height: height ?? size,
-          transformOrigin: '50% 100%',
-          transform: `translate(-50%, -100%) translateZ(${lift}px) rotateZ(${-rz}deg) rotateX(${-(rx - tilt)}deg)`,
-          transition,
-        }}
-      >
-        {children}
-      </div>
-    </>
-  )
-}
-
-/** Diorama-Sockel: gibt der Feld-Ebene sichtbare Dicke (4 Seitenwände + Bodenschatten). */
-function Slab({ w, h, t, court }: { w: number; h: number; t: number; court: string }) {
-  const side = (extra: CSSProperties, shade: number): CSSProperties => ({
-    position: 'absolute',
-    background: `color-mix(in srgb, ${court} ${shade}%, #0a0d13)`,
-    boxShadow: 'inset 0 1.5px 0 rgba(255,255,255,0.18)',
-    ...extra,
-  })
-  return (
-    <div aria-hidden="true" className="pointer-events-none absolute inset-0" style={{ transformStyle: 'preserve-3d' }}>
-      {/* weicher Schlagschatten unter dem Sockel */}
-      <div
-        style={{
-          position: 'absolute',
-          inset: '-5%',
-          transform: `translateZ(${-t - 1}px)`,
-          background: 'radial-gradient(closest-side, rgba(0,0,0,0.5), rgba(0,0,0,0) 82%)',
-        }}
-      />
-      {/* Nord / Süd / West / Ost — Wände klappen von der Kante nach unten */}
-      <div style={side({ left: 0, top: 0, width: w, height: t, transformOrigin: '50% 0', transform: 'rotateX(-90deg)' }, 52)} />
-      <div style={side({ left: 0, top: '100%', width: w, height: t, transformOrigin: '50% 0', transform: 'rotateX(-90deg)' }, 34)} />
-      <div style={side({ left: 0, top: 0, width: t, height: h, transformOrigin: '0 50%', transform: 'rotateY(90deg)' }, 46)} />
-      <div style={side({ left: '100%', top: 0, width: t, height: h, transformOrigin: '0 50%', transform: 'rotateY(90deg)' }, 28)} />
-    </div>
-  )
-}
-
-function Layer3D({
-  tokens,
-  materials,
-  field,
-  rx,
-  rz,
-  animate,
-  chipPx,
-  ballPx,
-  register,
-}: {
-  tokens: TacticsBoard['tokens']
-  materials: TacticsBoard['materials']
-  field: 'full' | 'half'
-  rx: number
-  rz: number
-  animate: boolean
-  chipPx: number
-  ballPx: number
-  register: (id: string, part: 'chip' | 'shadow') => (el: HTMLDivElement | null) => void
-}) {
-  const vbH = field === 'half' ? VIEW_H_HALF : VIEW_H_FULL
-  const border = Math.max(2, chipPx * 0.085)
-  const matPx = chipPx * 1.15
-  return (
-    <div
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-0"
-      style={{ transformStyle: 'preserve-3d' }}
-    >
-      {materials.map((m) => {
-        const p = planePct(m.x, m.y, vbH)
-        return (
-          <Standee key={m.id} {...p} size={matPx} rx={rx} rz={rz} animate={animate} shadowScale={0.72} tilt={4}>
-            <svg
-              viewBox="-2 -2 4 4"
-              width={matPx}
-              height={matPx}
-              style={{ display: 'block', filter: 'drop-shadow(0 1.5px 1.5px rgba(6,9,14,0.35))' }}
-            >
-              <MatGlyph kind={m.kind} />
-            </svg>
-          </Standee>
-        )
-      })}
-      {tokens.map((t) => {
-        const isBall = t.kind === 'ball'
-        const isOpp = t.kind === 'opp'
-        const p = planePct(t.x, t.y, vbH)
-        if (isBall) {
-          const size = ballPx
-          return (
-            <Standee
-              key={t.id}
-              {...p}
-              size={size}
-              rx={rx}
-              rz={rz}
-              animate={animate}
-              lift={size * 0.22}
-              shadowScale={0.8}
-              chipRef={register(t.id, 'chip')}
-              shadowRef={register(t.id, 'shadow')}
-            >
-              <div
-                style={{
-                  width: size,
-                  height: size,
-                  borderRadius: '50%',
-                  backgroundColor: 'var(--club-acc)',
-                  backgroundImage:
-                    'radial-gradient(circle at 33% 28%, #ffe9a3 0%, var(--club-acc) 52%, color-mix(in srgb, var(--club-acc) 55%, #6b4d00) 100%)',
-                  border: `1px solid color-mix(in srgb, var(--club-acc-ink) 45%, transparent)`,
-                  boxShadow: '0 2px 6px rgba(6,9,14,0.45)',
-                }}
-              />
-            </Standee>
-          )
-        }
-        // Map-Pin: runder Kopf mit Kürzel, Spitze zeigt auf die Position
-        const size = chipPx
-        const tail = size * 0.34
-        const pinH = size + tail
-        const tailColor = isOpp ? '#272c35' : 'var(--club-700)'
-        return (
-          <Standee
-            key={t.id}
-            {...p}
-            size={size}
-            height={pinH}
-            rx={rx}
-            rz={rz}
-            animate={animate}
-            lift={size * 0.12}
-            shadowScale={0.55}
-            chipRef={register(t.id, 'chip')}
-            shadowRef={register(t.id, 'shadow')}
-          >
-            <div style={{ position: 'relative', width: size, height: pinH }}>
-              {/* Spitze */}
-              <div
-                style={{
-                  position: 'absolute',
-                  left: '50%',
-                  top: size * 0.82,
-                  transform: 'translateX(-50%)',
-                  width: 0,
-                  height: 0,
-                  borderLeft: `${size * 0.18}px solid transparent`,
-                  borderRight: `${size * 0.18}px solid transparent`,
-                  borderTop: `${tail + size * 0.18}px solid ${tailColor}`,
-                  filter: 'drop-shadow(0 1.5px 2px rgba(6,9,14,0.35))',
-                }}
-              />
-              {/* Kopf */}
-              <div
-                style={{
-                  position: 'absolute',
-                  inset: `0 0 auto 0`,
-                  height: size,
-                  borderRadius: '50%',
-                  display: 'grid',
-                  placeItems: 'center',
-                  fontFamily: 'var(--font-display)',
-                  fontWeight: 800,
-                  fontSize: size * 0.36,
-                  lineHeight: 1,
-                  ...(isOpp
-                    ? {
-                        backgroundColor: '#272c35',
-                        backgroundImage:
-                          'radial-gradient(circle at 34% 26%, #3a4150 0%, #272c35 58%, #171b22 100%)',
-                        border: `${border * 0.75}px solid rgba(255,255,255,0.65)`,
-                        color: '#f0f2f5',
-                        boxShadow:
-                          'inset 0 1.5px 2px rgba(255,255,255,0.22), inset 0 -2px 4px rgba(0,0,0,0.5), 0 2.5px 8px rgba(6,9,14,0.45)',
-                      }
-                    : {
-                        backgroundColor: '#f6f8fc',
-                        backgroundImage:
-                          'radial-gradient(circle at 34% 26%, #ffffff 0%, #f6f8fc 58%, #d9dfeb 100%)',
-                        border: `${border}px solid var(--club-700)`,
-                        color: 'var(--club-700)',
-                        boxShadow:
-                          'inset 0 1.5px 2px rgba(255,255,255,0.9), inset 0 -2.5px 5px rgba(20,40,80,0.28), 0 2.5px 8px rgba(6,9,14,0.45)',
-                      }),
-                }}
-              >
-                {t.label}
-              </div>
-            </div>
-          </Standee>
-        )
-      })}
-    </div>
-  )
-}
-
-/** "10.07.2026, 18:42" (lokale Zeit) */
-function fmtStamp(iso: string): string {
-  const d = new Date(iso)
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()}, ${p(d.getHours())}:${p(d.getMinutes())}`
-}
-
-/* ---------- "Meine Züge"-Sheet ---------- */
-
-function BoardsSheet({
-  open,
-  onClose,
-  currentId,
-  onLoad,
-  onRename,
-  onDelete,
-  onNew,
-}: {
-  open: boolean
-  onClose: () => void
-  currentId: string | null
-  onLoad: (id: string) => void
-  onRename: (id: string, title: string) => void
-  onDelete: (id: string) => void
-  onNew: () => void
-}) {
-  const boards = useLiveQuery(() => db.boards.orderBy('updatedAt').reverse().toArray(), [])
-  const [renameId, setRenameId] = useState<string | null>(null)
-  const [renameVal, setRenameVal] = useState('')
-  const [confirmId, setConfirmId] = useState<string | null>(null)
-  const [tagFilter, setTagFilter] = useState<string | null>(null)
-  const [tagEditId, setTagEditId] = useState<string | null>(null)
-  const [tagVal, setTagVal] = useState('')
-
-  useEffect(() => {
-    if (!open) {
-      setRenameId(null)
-      setConfirmId(null)
-      setTagFilter(null)
-      setTagEditId(null)
-    }
-  }, [open])
-
-  const allTags = Array.from(
-    new Set((boards ?? []).flatMap((b) => b.tags ?? [])),
-  ).sort((a, b) => a.localeCompare(b, 'de'))
-  const visibleBoards = (boards ?? []).filter(
-    (b) => tagFilter === null || (b.tags ?? []).includes(tagFilter),
-  )
-
-  async function addTag(id: string) {
-    const tag = tagVal.trim()
-    setTagVal('')
-    if (tag === '') {
-      setTagEditId(null)
-      return
-    }
-    const b = await db.boards.get(id)
-    if (!b) return
-    const tags = Array.from(new Set([...(b.tags ?? []), tag]))
-    await db.boards.update(id, { tags })
-    setTagEditId(null)
-  }
-
-  async function removeTag(id: string, tag: string) {
-    const b = await db.boards.get(id)
-    if (!b) return
-    const tags = (b.tags ?? []).filter((t) => t !== tag)
-    await db.boards.update(id, { tags })
-    if (tagFilter === tag && !(boards ?? []).some((x) => x.id !== id && (x.tags ?? []).includes(tag))) {
-      setTagFilter(null)
-    }
-  }
-
-  const saveRename = (id: string) => {
-    onRename(id, renameVal.trim() || 'Ohne Titel')
-    setRenameId(null)
-  }
-
-  return (
-    <Sheet open={open} onClose={onClose} title="Meine Züge">
-      <div className="flex flex-col gap-2">
-        <Button variant="secondary" onClick={onNew}>
-          <Icon d={IC_PLUS} className="h-4 w-4" /> Neuer Zug
-        </Button>
-        {allTags.length > 0 && (
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Nach Tag filtern">
-            <button
-              aria-pressed={tagFilter === null}
-              onClick={() => setTagFilter(null)}
-              className={`min-h-11 rounded-full px-3 text-[12px] font-semibold ${
-                tagFilter === null ? 'bg-accent text-btn-ink' : 'border border-line text-muted'
-              }`}
-            >
-              Alle
-            </button>
-            {allTags.map((t) => (
-              <button
-                key={t}
-                aria-pressed={tagFilter === t}
-                onClick={() => setTagFilter(tagFilter === t ? null : t)}
-                className={`min-h-11 rounded-full px-3 text-[12px] font-semibold ${
-                  tagFilter === t ? 'bg-accent text-btn-ink' : 'border border-line text-muted'
-                }`}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
-        )}
-        {boards && boards.length === 0 && (
-          <p className="py-2 text-center text-[13px] text-muted">Noch keine gespeicherten Züge.</p>
-        )}
-        {boards && boards.length > 0 && visibleBoards.length === 0 && (
-          <p className="py-2 text-center text-[13px] text-muted">
-            Kein Zug mit diesem Tag — Filter oben zurücksetzen.
-          </p>
-        )}
-        {visibleBoards.map((b) => (
-          <Card key={b.id} className="p-3">
-            {renameId === b.id ? (
-              <div className="flex items-center gap-2">
-                <input
-                  value={renameVal}
-                  onChange={(e) => setRenameVal(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') saveRename(b.id)
-                  }}
-                  aria-label="Neuer Name"
-                  autoFocus
-                  className="min-w-0 flex-1 rounded-lg border border-line bg-card-2 px-2 py-2 text-[14px] text-ink outline-none focus:border-accent"
-                />
-                <Button onClick={() => saveRename(b.id)} className="flex-none">
-                  OK
-                </Button>
-              </div>
-            ) : (
-              <>
-                <button className="flex w-full items-center gap-3 text-left" onClick={() => onLoad(b.id)}>
-                  <BoardThumb board={b} />
-                  <span className="min-w-0 flex-1">
-                    <p className="flex items-center gap-2 truncate font-display text-[14px] font-bold uppercase tracking-wide">
-                      <span className="truncate">{b.title || 'Ohne Titel'}</span>
-                      {b.id === currentId && <Badge tone="accent">Geöffnet</Badge>}
-                    </p>
-                    <p className="mt-0.5 text-[12px] text-muted">
-                      {fmtStamp(b.updatedAt)} · {(b.steps ?? []).length || 1}{' '}
-                      {((b.steps ?? []).length || 1) === 1 ? 'Schritt' : 'Schritte'} ·{' '}
-                      {b.tokens.length} Figuren
-                      {b.field === 'full' ? ' · ganzes Feld' : ''}
-                    </p>
-                  </span>
-                </button>
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  {(b.tags ?? []).map((t) => (
-                    <span
-                      key={t}
-                      className="inline-flex min-h-11 items-center gap-1 rounded-full bg-club-acc px-2.5 text-[11px] font-semibold text-club-acc-ink"
-                    >
-                      {t}
-                      <button
-                        aria-label={`Tag ${t} entfernen`}
-                        className="px-0.5 font-bold"
-                        onClick={() => void removeTag(b.id, t)}
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                  {tagEditId === b.id ? (
-                    <form
-                      className="flex items-center gap-1"
-                      onSubmit={(e) => {
-                        e.preventDefault()
-                        void addTag(b.id)
-                      }}
-                    >
-                      <input
-                        value={tagVal}
-                        onChange={(e) => setTagVal(e.target.value)}
-                        onBlur={() => void addTag(b.id)}
-                        aria-label="Neuer Tag"
-                        placeholder="z.B. Angriff"
-                        autoFocus
-                        maxLength={24}
-                        className="min-h-11 w-28 rounded-full border border-line bg-card-2 px-2.5 text-[12px] outline-none focus:border-accent"
-                      />
-                    </form>
-                  ) : (
-                    <button
-                      className="min-h-11 rounded-full border border-dashed border-line px-2.5 text-[11px] font-semibold text-muted active:bg-accent-soft active:text-accent"
-                      onClick={() => {
-                        setTagEditId(b.id)
-                        setTagVal('')
-                      }}
-                    >
-                      + Tag
-                    </button>
-                  )}
-                </div>
-                <div className="mt-2 flex items-center gap-2">
-                  <button
-                    className="min-h-11 flex-1 rounded-lg bg-accent-soft px-2 text-[12px] font-semibold text-accent active:opacity-80"
-                    onClick={() => onLoad(b.id)}
-                  >
-                    Laden
-                  </button>
-                  <button
-                    className="min-h-11 flex-1 rounded-lg border border-line px-2 text-[12px] font-semibold text-ink active:bg-card-2"
-                    onClick={() => {
-                      setRenameId(b.id)
-                      setRenameVal(b.title)
-                      setConfirmId(null)
-                    }}
-                  >
-                    Umbenennen
-                  </button>
-                  <button
-                    className={`min-h-11 flex-1 rounded-lg px-2 text-[12px] font-semibold active:opacity-80 ${
-                      confirmId === b.id
-                        ? 'bg-crit text-white'
-                        : 'bg-crit-soft text-crit'
-                    }`}
-                    onClick={() => {
-                      if (confirmId === b.id) {
-                        setConfirmId(null)
-                        onDelete(b.id)
-                      } else {
-                        setConfirmId(b.id)
-                      }
-                    }}
-                  >
-                    {confirmId === b.id ? 'Wirklich löschen?' : 'Löschen'}
-                  </button>
-                </div>
-              </>
-            )}
-          </Card>
-        ))}
-      </div>
-    </Sheet>
-  )
-}
 
 /* ---------- Hauptscreen ---------- */
 
@@ -654,13 +101,9 @@ export default function TaktikScreen() {
   const [toolsOpen, setToolsOpen] = useState(false)
   const [ghost, setGhostState] = useState<{ kind: MaterialKind; x: number; y: number } | null>(null)
   const [sheetView, setSheetView] = useState<'boards' | 'new' | 'assistent' | 'farben' | 'bibliothek' | 'teilen' | null>(null)
-  const [asZiel, setAsZiel] = useState<LibraryCategory | null>(null)
-  const [asAbwehr, setAsAbwehr] = useState<string | null>(null)
   const [suggest, setSuggest] = useState<{ text: string; stepIdx: number | null } | null>(null)
   const suggestCountRef = useRef(0)
   const [saveState, setSaveState] = useState<'saving' | 'saved'>('saved')
-  const [libQuery, setLibQuery] = useState('')
-  const [libCat, setLibCat] = useState<LibraryCategory | null>(null)
   const [shareMsg, setShareMsg] = useState<string | null>(null)
   const [shareBusy, setShareBusy] = useState(false)
   const [importOffer, setImportOffer] = useState<TacticsBoard | null>(null)
@@ -679,12 +122,8 @@ export default function TaktikScreen() {
 
   /* ---- 3D-Diorama ---- */
   const [view3d, setView3d] = useState(false)
-  const [orbit, setOrbit] = useState({ rx: 52, rz: 0, zoom: 1 })
-  const orbitRef = useRef(orbit)
-  orbitRef.current = orbit
-  const orbitPtrs = useRef(new Map<number, { x: number; y: number }>())
-  const pinchStart = useRef<{ dist: number; zoom: number } | null>(null)
-  const [orbitEl, setOrbitEl] = useState<HTMLDivElement | null>(null)
+  const { orbit, reset: resetOrbit, isActive: orbitIsActive, targetRef: orbitTargetRef, handlers: orbitHandlers } =
+    useOrbit()
 
   // In 3D scrollt die Seite nicht mit — Drehen/Zoomen soll die einzige Geste sein
   useEffect(() => {
@@ -701,24 +140,15 @@ export default function TaktikScreen() {
     }
   }, [view3d])
 
-  // Wheel-Zoom nicht-passiv registrieren, sonst scrollt die Seite mit
-  useEffect(() => {
-    if (!orbitEl) return
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault()
-      setOrbit((o) => ({
-        ...o,
-        zoom: Math.min(2.4, Math.max(0.6, o.zoom * (e.deltaY > 0 ? 0.92 : 1.08))),
-      }))
-    }
-    orbitEl.addEventListener('wheel', onWheel, { passive: false })
-    return () => orbitEl.removeEventListener('wheel', onWheel)
-  }, [orbitEl])
-
   const svgRef = useRef<SVGSVGElement | null>(null)
-  const rafRef = useRef<number | null>(null)
-  const tokenEls = useRef(new Map<string, SVGGElement>())
-  const token3dEls = useRef(new Map<string, { chip?: HTMLDivElement | null; shadow?: HTMLDivElement | null }>())
+  const {
+    registerTokenEl,
+    register3d,
+    setTokenTransform,
+    cancel: cancelAnim,
+    run: runAnim,
+    glide,
+  } = useTokenAnimation(() => boardRef.current?.field ?? 'half')
 
   /* Board-Kachel messen, damit die 3D-Ebene exakt das ViewBox-Seitenverhältnis bekommt */
   const [boardBox, setBoardBox] = useState<HTMLDivElement | null>(null)
@@ -794,7 +224,6 @@ export default function TaktikScreen() {
 
   useEffect(
     () => () => {
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
       if (pendingPersistRef.current && boardRef.current) {
         void db.boards.put({ ...boardRef.current, updatedAt: new Date().toISOString() })
       }
@@ -802,55 +231,10 @@ export default function TaktikScreen() {
     [],
   )
 
-  /* ---- Anzeige-Helfer (Animation läuft direkt am DOM) ---- */
-
-  const registerTokenEl = useCallback(
-    (id: string) => (el: SVGGElement | null) => {
-      if (el) tokenEls.current.set(id, el)
-      else tokenEls.current.delete(id)
-    },
-    [],
-  )
-
-  const register3d = useCallback(
-    (id: string, part: 'chip' | 'shadow') => (el: HTMLDivElement | null) => {
-      const m = token3dEls.current
-      const next = { ...(m.get(id) ?? {}), [part]: el }
-      if (!next.chip && !next.shadow) m.delete(id)
-      else m.set(id, next)
-    },
-    [],
-  )
-
-  const setTokenTransform = useCallback((id: string, x: number, y: number) => {
-    tokenEls.current
-      .get(id)
-      ?.setAttribute('transform', `translate(${(x * FIELD_W).toFixed(2)} ${(y * FIELD_H).toFixed(2)})`)
-    const t3 = token3dEls.current.get(id)
-    if (t3?.chip || t3?.shadow) {
-      const vbH = (boardRef.current?.field ?? 'half') === 'half' ? VIEW_H_HALF : VIEW_H_FULL
-      const left = `${(((x * FIELD_W + VIEW_PAD_X) / VIEW_W) * 100).toFixed(3)}%`
-      const top = `${(((y * FIELD_H + VIEW_PAD_Y) / vbH) * 100).toFixed(3)}%`
-      if (t3.chip) {
-        t3.chip.style.left = left
-        t3.chip.style.top = top
-        t3.chip.style.transition = 'none'
-      }
-      if (t3.shadow) {
-        t3.shadow.style.left = left
-        t3.shadow.style.top = top
-        t3.shadow.style.transition = 'none'
-      }
-    }
-  }, [])
-
   const stopPlay = useCallback(() => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current)
-      rafRef.current = null
-    }
+    cancelAnim()
     setPlaying(false)
-  }, [])
+  }, [cancelAnim])
 
   /* ---- Schritte ---- */
 
@@ -887,39 +271,26 @@ export default function TaktikScreen() {
         commit()
         return
       }
-      const moves = b.tokens
-        .map((t) => {
-          const to = positionInStep(b.steps, k, t.id, { x: t.x, y: t.y })
-          return { id: t.id, from: { x: t.x, y: t.y }, to }
-        })
-        .filter((m) => Math.hypot(m.to.x - m.from.x, m.to.y - m.from.y) > 0.001)
+      const moves = significantMoves(
+        b.tokens.map((t) => ({
+          id: t.id,
+          from: { x: t.x, y: t.y },
+          to: positionInStep(b.steps, k, t.id, { x: t.x, y: t.y }),
+        })),
+      )
       if (moves.length === 0) {
         commit()
         return
       }
-      const t0 = performance.now()
-      const frame = (now: number) => {
-        const u = Math.min(1, (now - t0) / STEP_NAV_MS)
-        const e = easeInOut(u)
-        for (const m of moves) {
-          setTokenTransform(m.id, m.from.x + (m.to.x - m.from.x) * e, m.from.y + (m.to.y - m.from.y) * e)
-        }
-        if (u < 1) {
-          rafRef.current = requestAnimationFrame(frame)
-        } else {
-          rafRef.current = null
-          commit()
-        }
-      }
-      rafRef.current = requestAnimationFrame(frame)
+      glide(moves, STEP_NAV_MS, commit)
     },
-    [stopPlay, reducedMotion, setTokenTransform],
+    [stopPlay, reducedMotion, glide],
   )
 
   /** Figuren animiert zu Zielpositionen gleiten lassen, dann in den State übernehmen. */
   const glideTo = useCallback(
     (targets: StepPositions) => {
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
+      cancelAnim()
       const commit = () =>
         setBoard((prev) =>
           prev
@@ -937,30 +308,16 @@ export default function TaktikScreen() {
         commit()
         return
       }
-      const moves = b.tokens
-        .map((t) => ({ id: t.id, from: { x: t.x, y: t.y }, to: targets[t.id] ?? { x: t.x, y: t.y } }))
-        .filter((m) => Math.hypot(m.to.x - m.from.x, m.to.y - m.from.y) > 0.001)
+      const moves = significantMoves(
+        b.tokens.map((t) => ({ id: t.id, from: { x: t.x, y: t.y }, to: targets[t.id] ?? { x: t.x, y: t.y } })),
+      )
       if (moves.length === 0) {
         commit()
         return
       }
-      const t0 = performance.now()
-      const frame = (now: number) => {
-        const u = Math.min(1, (now - t0) / STEP_NAV_MS)
-        const e = easeInOut(u)
-        for (const m of moves) {
-          setTokenTransform(m.id, m.from.x + (m.to.x - m.from.x) * e, m.from.y + (m.to.y - m.from.y) * e)
-        }
-        if (u < 1) {
-          rafRef.current = requestAnimationFrame(frame)
-        } else {
-          rafRef.current = null
-          commit()
-        }
-      }
-      rafRef.current = requestAnimationFrame(frame)
+      glide(moves, STEP_NAV_MS, commit)
     },
-    [reducedMotion, setTokenTransform],
+    [reducedMotion, cancelAnim, glide],
   )
 
   /* ---- Assistent: nächsten Schritt vorschlagen ---- */
@@ -1104,19 +461,10 @@ export default function TaktikScreen() {
     applyStep(0, false)
     const dur = (b.steps.length - 1) * SEGMENT_MS
     setPlaying(true)
-    const t0 = performance.now()
-    const frame = (now: number) => {
-      const u = Math.min(1, (now - t0) / dur)
-      seek(u)
-      if (u < 1) {
-        rafRef.current = requestAnimationFrame(frame)
-      } else {
-        rafRef.current = null
-        setPlaying(false)
-        applyStep(b.steps.length - 1, false)
-      }
-    }
-    rafRef.current = requestAnimationFrame(frame)
+    runAnim(dur, seek, () => {
+      setPlaying(false)
+      applyStep(b.steps.length - 1, false)
+    })
   }
 
   /* ---- Board-Mutationen ---- */
@@ -1436,44 +784,6 @@ export default function TaktikScreen() {
     }
   }
 
-  /* ---- 3D-Orbit-Gesten ---- */
-
-  const orbitDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    ;(e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId)
-    orbitPtrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
-    if (orbitPtrs.current.size === 2) {
-      const [a, b] = [...orbitPtrs.current.values()]
-      pinchStart.current = { dist: Math.hypot(b.x - a.x, b.y - a.y), zoom: orbitRef.current.zoom }
-    }
-  }
-
-  const orbitMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const prev = orbitPtrs.current.get(e.pointerId)
-    if (!prev) return
-    const cur = { x: e.clientX, y: e.clientY }
-    orbitPtrs.current.set(e.pointerId, cur)
-    if (orbitPtrs.current.size === 2 && pinchStart.current) {
-      const [a, b] = [...orbitPtrs.current.values()]
-      const dist = Math.hypot(b.x - a.x, b.y - a.y)
-      const zoom = Math.min(2.4, Math.max(0.6, (pinchStart.current.zoom * dist) / pinchStart.current.dist))
-      setOrbit((o) => ({ ...o, zoom }))
-      return
-    }
-    const dx = cur.x - prev.x
-    const dy = cur.y - prev.y
-    setOrbit((o) => ({
-      rx: Math.min(85, Math.max(8, o.rx - dy * 0.3)),
-      rz: o.rz + dx * 0.4,
-      zoom: o.zoom,
-    }))
-  }
-
-  const orbitEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
-    orbitPtrs.current.delete(e.pointerId)
-    if (orbitPtrs.current.size < 2) pinchStart.current = null
-  }
-
-
   /* ---- Teilen ---- */
 
   const acceptImport = (b: TacticsBoard) => {
@@ -1594,7 +904,7 @@ export default function TaktikScreen() {
   const chipPx = planeW * (2.24 / VIEW_W)
   const ballPx = planeW * (1.3 / VIEW_W)
   const slabT = Math.min(22, Math.max(10, planeW * 0.05))
-  const orbitActive = orbitPtrs.current.size > 0
+  const orbitActive = orbitIsActive()
 
   const boardArea = (
     <div
@@ -1661,15 +971,12 @@ export default function TaktikScreen() {
       {/* Orbit-Fläche über dem Feld (nur 3D) */}
       {view3d && (
         <div
-          ref={setOrbitEl}
+          ref={orbitTargetRef}
           className="absolute inset-0"
           role="application"
           aria-label="3D-Ansicht — Ziehen dreht das Feld, Kneifen zoomt"
           style={{ touchAction: 'none', cursor: 'grab', overscrollBehavior: 'none' }}
-          onPointerDown={orbitDown}
-          onPointerMove={orbitMove}
-          onPointerUp={orbitEnd}
-          onPointerCancel={orbitEnd}
+          {...orbitHandlers}
         />
       )}
       {/* Overlay-Knöpfe */}
@@ -1677,7 +984,7 @@ export default function TaktikScreen() {
         {view3d && (
           <button
             aria-label="3D-Ansicht zurücksetzen"
-            onClick={() => setOrbit({ rx: 52, rz: 0, zoom: 1 })}
+            onClick={resetOrbit}
             className="grid h-11 w-11 place-items-center rounded-xl bg-black/45 text-white active:bg-black/60"
           >
             <Icon d="M4.5 12a7.5 7.5 0 1 1 2.2 5.3M4.5 13.5v-4h4" className="h-5 w-5" />
@@ -2052,8 +1359,6 @@ export default function TaktikScreen() {
             <button
               onClick={() => {
                 setToolsOpen(false)
-                setAsZiel(null)
-                setAsAbwehr(null)
                 setSheetView('assistent')
               }}
               className="flex min-h-12 w-full items-center gap-3 rounded-xl border border-accent/60 bg-accent-soft px-3 text-left text-[13px] font-bold text-accent active:opacity-85"
@@ -2163,278 +1468,15 @@ export default function TaktikScreen() {
           </div>
         )}
       </Sheet>
-      <Sheet open={sheetView === 'bibliothek'} onClose={() => setSheetView(null)} title="Bibliothek">
-        <div className="flex flex-col gap-2">
-          <input
-            value={libQuery}
-            onChange={(e) => setLibQuery(e.target.value)}
-            placeholder="Suchen … z.B. Kreuzung, 6:0, Gegenstoß"
-            aria-label="Bibliothek durchsuchen"
-            className="min-h-11 w-full rounded-xl border border-line bg-card-2 px-3 text-[14px] text-ink outline-none placeholder:text-muted focus:border-accent"
-          />
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Nach Kategorie filtern">
-            <button
-              aria-pressed={libCat === null}
-              onClick={() => setLibCat(null)}
-              className={`min-h-11 rounded-full px-3 text-[12px] font-semibold ${
-                libCat === null ? 'bg-accent text-btn-ink' : 'border border-line text-muted'
-              }`}
-            >
-              Alle
-            </button>
-            {LIBRARY_CATEGORIES.map((c) => (
-              <button
-                key={c}
-                aria-pressed={libCat === c}
-                onClick={() => setLibCat(libCat === c ? null : c)}
-                className={`min-h-11 rounded-full px-3 text-[12px] font-semibold ${
-                  libCat === c ? 'bg-accent text-btn-ink' : 'border border-line text-muted'
-                }`}
-              >
-                {c}
-              </button>
-            ))}
-          </div>
-          {LIBRARY.filter(
-            (e) =>
-              (libCat === null || e.kategorie === libCat) &&
-              (libQuery.trim() === '' ||
-                `${e.title} ${e.description}`.toLowerCase().includes(libQuery.trim().toLowerCase())),
-          ).map((e) => (
-            <button
-              key={e.id}
-              onClick={() => loadLibraryEntry(e)}
-              className="rounded-xl border border-line bg-card-2 px-3 py-3 text-left active:border-accent"
-            >
-              <p className="flex items-center gap-2 font-display text-[14px] font-bold uppercase tracking-wide text-ink">
-                {e.title}
-                <Badge tone="accent">{e.kategorie}</Badge>
-                {e.field === 'full' && <Badge tone="neutral">Ganzes Feld</Badge>}
-              </p>
-              <p className="mt-0.5 text-[12px] leading-snug text-muted">{e.description}</p>
-            </button>
-          ))}
-          {LIBRARY.filter(
-            (e) =>
-              (libCat === null || e.kategorie === libCat) &&
-              (libQuery.trim() === '' ||
-                `${e.title} ${e.description}`.toLowerCase().includes(libQuery.trim().toLowerCase())),
-          ).length === 0 && (
-            <p className="py-2 text-center text-[13px] text-muted">
-              Nichts gefunden — Suchbegriff oder Filter anpassen.
-            </p>
-          )}
-        </div>
-      </Sheet>
-      <Sheet open={sheetView === 'farben'} onClose={() => setSheetView(null)} title="Feldfarben">
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Farb-Vorlagen">
-            {FIELD_COLOR_PRESETS.map((p) => (
-              <button
-                key={p.id}
-                onClick={() => void db.settings.update('app', { fieldColors: p.colors })}
-                className="inline-flex min-h-11 items-center gap-2 rounded-full border border-line px-3 text-[12px] font-semibold text-ink active:border-accent"
-              >
-                <span className="flex h-5 w-8 overflow-hidden rounded" aria-hidden="true">
-                  <span className="flex-1" style={{ background: p.colors.court }} />
-                  <span className="flex-1" style={{ background: p.colors.area }} />
-                </span>
-                {p.label}
-              </button>
-            ))}
-          </div>
-          {(
-            [
-              ['court', 'Spielfläche'],
-              ['area', 'Torraum'],
-              ['lines', 'Linien'],
-            ] as [keyof FieldColors, string][]
-          ).map(([key, label]) => (
-            <label key={key} className="flex items-center justify-between gap-3">
-              <span className="text-[13px] font-semibold text-ink">{label}</span>
-              <span className="flex items-center gap-2">
-                <span className="text-[12px] uppercase tabular-nums text-muted">{fieldColors[key]}</span>
-                <input
-                  type="color"
-                  value={fieldColors[key]}
-                  onChange={(e) =>
-                    void db.settings.update('app', {
-                      fieldColors: { ...fieldColors, [key]: e.target.value },
-                    })
-                  }
-                  aria-label={`Farbe für ${label}`}
-                  className="h-11 w-16 cursor-pointer rounded-lg border border-line bg-card-2"
-                />
-              </span>
-            </label>
-          ))}
-          <p className="text-[11.5px] text-muted">
-            Gilt für alle Züge auf diesem Gerät. Vorlagen oben setzen alle drei Farben auf einmal.
-          </p>
-        </div>
-      </Sheet>
-      <Sheet open={sheetView === 'assistent'} onClose={() => setSheetView(null)} title="Spielzug planen">
-        {(() => {
-          const needsAbwehr = asZiel === 'Angriff' || asZiel === 'Auslösungen'
-          const wanted = asAbwehr && asAbwehr !== 'Egal' ? asAbwehr : null
-          let proposals = LIBRARY.filter((e) => e.kategorie === asZiel)
-          if (wanted) {
-            const hits = proposals.filter((e) => `${e.title} ${e.description}`.includes(wanted))
-            if (hits.length > 0) proposals = hits
-          }
-          proposals = proposals.slice(0, 5)
-          const showProposals = asZiel !== null && (!needsAbwehr || asAbwehr !== null)
-          const chip = (label: string, pressed: boolean, onClick: () => void) => (
-            <button
-              key={label}
-              aria-pressed={pressed}
-              onClick={onClick}
-              className={`min-h-11 rounded-full px-3 text-[12px] font-semibold ${
-                pressed ? 'bg-accent text-btn-ink' : 'border border-line text-ink'
-              }`}
-            >
-              {label}
-            </button>
-          )
-          return (
-            <div className="flex flex-col gap-3">
-              <p className="-mt-1 text-[12.5px] leading-snug text-muted">
-                Der Assistent stellt dir einen passenden Zug zusammen. Danach verfeinerst du ihn
-                Schritt für Schritt — ✨ in der Schritt-Leiste schlägt jeweils den nächsten Schritt vor.
-              </p>
-              <p className="px-1 font-display text-[11px] font-bold uppercase tracking-wide text-muted">
-                1 · Was willst du planen?
-              </p>
-              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Ziel wählen">
-                {LIBRARY_CATEGORIES.map((c) =>
-                  chip(c, asZiel === c, () => {
-                    setAsZiel(c)
-                    setAsAbwehr(null)
-                  }),
-                )}
-              </div>
-              {asZiel !== null && needsAbwehr && (
-                <>
-                  <p className="px-1 font-display text-[11px] font-bold uppercase tracking-wide text-muted">
-                    2 · Gegen welche Abwehr?
-                  </p>
-                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="Abwehr wählen">
-                    {['6:0', '5:1', '3:2:1', 'Egal'].map((a) => chip(a, asAbwehr === a, () => setAsAbwehr(a)))}
-                  </div>
-                </>
-              )}
-              {showProposals && (
-                <>
-                  <p className="px-1 font-display text-[11px] font-bold uppercase tracking-wide text-muted">
-                    {needsAbwehr ? '3' : '2'} · Mein Vorschlag — übernehmen und anpassen
-                  </p>
-                  {proposals.map((e) => (
-                    <div key={e.id} className="rounded-xl border border-line bg-card-2 px-3 py-3">
-                      <p className="flex items-center gap-2 font-display text-[14px] font-bold uppercase tracking-wide text-ink">
-                        {e.title}
-                        <Badge tone="accent">{e.kategorie}</Badge>
-                      </p>
-                      <p className="mt-0.5 text-[12px] leading-snug text-muted">{e.description}</p>
-                      <div className="mt-2 flex gap-2">
-                        <button
-                          onClick={() => loadLibraryEntry(e)}
-                          className="min-h-11 flex-1 rounded-lg bg-accent px-2 text-[12px] font-bold uppercase tracking-wide text-btn-ink active:opacity-85"
-                        >
-                          Übernehmen
-                        </button>
-                        <button
-                          onClick={() =>
-                            loadLibraryEntry(mirrored(e, `${e.id}-as-spiegel`, `${e.title} — Gegenseite`))
-                          }
-                          className="min-h-11 flex-1 rounded-lg border border-line bg-card px-2 text-[12px] font-semibold text-ink active:border-accent"
-                        >
-                          Gespiegelt
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                  {proposals.length === 0 && (
-                    <p className="py-1 text-center text-[13px] text-muted">
-                      Dazu habe ich noch nichts Passendes — starte leer oder stöbere in der Bibliothek.
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
-          )
-        })()}
-      </Sheet>
-      <Sheet open={sheetView === 'new'} onClose={() => setSheetView(null)} title="Neuer Zug">
-        <div className="flex flex-col gap-2">
-          <button
-            onClick={() => {
-              setAsZiel(null)
-              setAsAbwehr(null)
-              setSheetView('assistent')
-            }}
-            className="rounded-xl border border-accent/60 bg-accent-soft px-3 py-3 text-left active:opacity-85"
-          >
-            <p className="flex items-center gap-2 font-display text-[14px] font-bold uppercase tracking-wide text-accent">
-              <Icon d={IC_SPARK} className="h-4.5 w-4.5" /> Mit Assistent planen
-            </p>
-            <p className="mt-0.5 text-[12px] text-muted">
-              Ziel und Abwehr wählen — der Assistent stellt dir einen passenden Zug zusammen.
-            </p>
-          </button>
-          {NEW_BOARD_OPTIONS.map((o) => (
-            <button
-              key={o.kind}
-              onClick={() => createBoard(o.kind)}
-              className="rounded-xl border border-line bg-card-2 px-3 py-3 text-left active:border-accent"
-            >
-              <p className="font-display text-[14px] font-bold uppercase tracking-wide text-ink">
-                {o.title}
-              </p>
-              <p className="mt-0.5 text-[12px] text-muted">{o.sub}</p>
-            </button>
-          ))}
-        </div>
-      </Sheet>
+      <LibrarySheet open={sheetView === 'bibliothek'} onClose={() => setSheetView(null)} onPick={loadLibraryEntry} />
+      <FieldColorsSheet open={sheetView === 'farben'} onClose={() => setSheetView(null)} fieldColors={fieldColors} />
+      <PlannerSheet open={sheetView === 'assistent'} onClose={() => setSheetView(null)} onPick={loadLibraryEntry} />
+      <NewBoardSheet
+        open={sheetView === 'new'}
+        onClose={() => setSheetView(null)}
+        onPlanner={() => setSheetView('assistent')}
+        onCreate={createBoard}
+      />
     </div>
-  )
-}
-
-/* ---------- Mini-Vorschau eines Zugs (Thumbnail in "Meine Züge") ---------- */
-
-function BoardThumb({ board }: { board: TacticsBoard }) {
-  const half = board.field === 'half'
-  const W = 64
-  const H = half ? 64 : 96
-  const mapX = (x: number) => 4 + x * (W - 8)
-  const mapY = (y: number) => 4 + (half ? y / 0.5 : y) * (H - 8)
-  return (
-    <svg
-      width={W}
-      height={H}
-      viewBox={`0 0 ${W} ${H}`}
-      role="img"
-      aria-label={`Vorschau: ${board.title || 'Ohne Titel'}`}
-      className="shrink-0 rounded-lg"
-      style={{ background: '#2f6bc4', border: '1px solid rgba(255,255,255,0.25)' }}
-    >
-      <rect x="4" y="4" width={W - 8} height={H - 8} fill="none" stroke="rgba(255,255,255,0.8)" strokeWidth="1" />
-      {!half && <line x1="4" y1={H / 2} x2={W - 4} y2={H / 2} stroke="rgba(255,255,255,0.8)" strokeWidth="1" />}
-      <path d={`M ${mapX(0.28)} 4 Q ${W / 2} ${mapY(0.14)} ${mapX(0.72)} 4`} fill="none" stroke="rgba(255,255,255,0.8)" strokeWidth="1" />
-      {!half && (
-        <path d={`M ${mapX(0.28)} ${H - 4} Q ${W / 2} ${H - (mapY(0.14) - 4)} ${mapX(0.72)} ${H - 4}`} fill="none" stroke="rgba(255,255,255,0.8)" strokeWidth="1" />
-      )}
-      {board.tokens.map((t) => (
-        <circle
-          key={t.id}
-          cx={mapX(t.x)}
-          cy={mapY(Math.min(t.y, half ? 0.5 : 1))}
-          r={t.kind === 'ball' ? 2 : 2.6}
-          fill={t.kind === 'own' ? '#ffffff' : t.kind === 'ball' ? '#ffc72c' : '#20242c'}
-        />
-      ))}
-      {board.materials.map((m) => (
-        <rect key={m.id} x={mapX(m.x) - 1.6} y={mapY(Math.min(m.y, half ? 0.5 : 1)) - 1.6} width="3.2" height="3.2" fill="#e8862e" />
-      ))}
-    </svg>
   )
 }
