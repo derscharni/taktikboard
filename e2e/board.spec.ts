@@ -133,27 +133,29 @@ test.describe('3D-Diorama', () => {
   })
 })
 
+const PHONES = [
+  { name: 'Pixel 7', width: 412, height: 839 },
+  { name: 'iPhone 14', width: 390, height: 844 },
+  { name: 'iPhone SE', width: 375, height: 667 },
+]
+
 test.describe('Mobil-Layout', () => {
   test.beforeEach(({ isMobile }) => test.skip(!isMobile, 'nur Handy-Viewport'))
 
-  test('Board nimmt mindestens zwei Drittel der Bildschirmhöhe ein', async ({ page }) => {
-    // Bekannte Lücke (Stand Dez. 2026): Kachel = 100dvh − 356 px ≈ 58 % auf einem Pixel 7.
-    // test.fail() hält die Suite grün, schlägt aber Alarm, sobald es behoben ist —
-    // dann diese Zeile entfernen.
-    test.fail()
-    await openBoard(page)
-    const vh = page.viewportSize()!.height
-    const r = await boardRect(page)
-    expect(r.height / vh).toBeGreaterThanOrEqual(2 / 3)
-  })
-
-  test('3D-Diorama nimmt mindestens zwei Drittel der Bildschirmhöhe ein', async ({ page }) => {
-    test.fail() // gleiche Lücke: 100dvh − 304 px ≈ 64 %
-    await openBoard(page)
-    await page.getByRole('button', { name: '3D-Diorama-Ansicht umschalten' }).click()
-    await page.clock.runFor(400)
-    const vh = page.viewportSize()!.height
-    const r = await boardRect(page)
-    expect(r.height / vh).toBeGreaterThanOrEqual(2 / 3)
-  })
+  for (const phone of PHONES) {
+    for (const mode of ['2D', '3D'] as const) {
+      test(`${phone.name} ${mode}: Board ≥ 2/3 der Höhe, Abspielen sichtbar`, async ({ page }) => {
+        await page.setViewportSize({ width: phone.width, height: phone.height })
+        await openBoard(page)
+        if (mode === '3D') {
+          await page.getByRole('button', { name: '3D-Diorama-Ansicht umschalten' }).click()
+          await page.clock.runFor(400)
+        }
+        const r = await boardRect(page)
+        expect(r.height / phone.height, 'Anteil Board an der Bildschirmhöhe').toBeGreaterThanOrEqual(2 / 3)
+        const play = (await page.getByRole('button', { name: /^Spielzug abspielen/ }).boundingBox())!
+        expect(play.y + play.height, 'Abspielen-Knopf ganz im Bild').toBeLessThanOrEqual(phone.height)
+      })
+    }
+  }
 })

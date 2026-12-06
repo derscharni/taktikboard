@@ -916,8 +916,14 @@ export default function TaktikScreen() {
         ...(present
           ? {}
           : {
-              // 3D hat weniger UI drumherum — das Diorama bekommt mehr Höhe
-              height: view3d ? 'calc(100dvh - 304px)' : 'calc(100dvh - 356px)',
+              // Am Handy mindestens 2/3 der Bildschirmhöhe (67dvh) — aber nie so
+              // hoch, dass die Schrittleiste mit Abspielen aus dem Bild rutscht
+              // (Abstand = UI über dem Feld + Schrittleiste). 3D hat weniger UI
+              // darüber. Die Beschreibung darunter darf auf kleinen Handys
+              // unter den Rand wandern.
+              height: view3d
+                ? 'max(calc(100dvh - 304px), min(calc(100dvh - 161px), 67dvh))'
+                : 'max(calc(100dvh - 356px), min(calc(100dvh - 219px), 67dvh))',
               minHeight: 300,
               maxHeight: 720,
             }),
@@ -1214,7 +1220,7 @@ export default function TaktikScreen() {
         </div>
       ) : (
         <>
-          <div className="mt-2" />
+          <div className="mt-1" />
           {boardArea}
           {stepBar}
           {suggestBanner}
